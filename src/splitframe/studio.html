@@ -51,6 +51,17 @@
   .transport { display:flex; align-items:center; gap:12px; margin-top:12px; }
   .transport input { flex:1; accent-color: var(--cyan); }
   @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+
+@media (max-width: 640px) {
+  header, .brand, .transport, .seg { flex-wrap: wrap; gap: 8px; }
+  header, main { padding: 12px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  .ctl, input, select, .lay { min-width: 0; }
+  .meta, .pill { overflow-wrap: anywhere; }
+  .stage { min-height: 180px; padding: 8px; }
+  .transport input { flex: 1 0 100%; order: 1; }
+  .transport .meta { margin-left: auto; }
+}
 </style>
 </head>
 <body>
@@ -74,25 +85,25 @@
     </div>
 
     <h2>Composition</h2>
-    <div class="ctl" id="ratioCtl"><label>Split ratio <b id="ratioV">0.50</b></label>
+    <div class="ctl" id="ratioCtl"><label for="ratio">Split ratio <b id="ratioV">0.50</b></label>
       <input type="range" id="ratio" min="0.15" max="0.85" step="0.01" value="0.5"></div>
-    <div class="ctl" id="divCtl"><label>Divider position <b id="divV">auto</b></label>
+    <div class="ctl" id="divCtl"><label for="divider">Divider position <b id="divV">auto</b></label>
       <input type="range" id="divider" min="0.05" max="0.95" step="0.01" value="0.58"></div>
-    <div class="ctl" id="angleCtl"><label>Diagonal angle <b id="angleV">14°</b></label>
+    <div class="ctl" id="angleCtl"><label for="angle">Diagonal angle <b id="angleV">14°</b></label>
       <input type="range" id="angle" min="-35" max="35" step="1" value="14"></div>
-    <div class="ctl" id="pipCtl"><label>PiP corner</label>
+    <div class="ctl" id="pipCtl"><label for="pip">PiP corner</label>
       <select id="pip"><option>bottom-right</option><option>bottom-left</option><option>top-right</option><option>top-left</option></select></div>
-    <div class="ctl"><label>Border / gutter width <b id="bwV">auto</b></label>
+    <div class="ctl"><label for="bw">Border / gutter width <b id="bwV">auto</b></label>
       <input type="range" id="bw" min="-1" max="40" step="1" value="-1"></div>
     <div class="row2">
-      <div class="ctl"><label>Border color</label><input type="color" id="borderColor" value="#0b0d12"></div>
-      <div class="ctl"><label>Accent color</label><input type="color" id="accent" value="#f2b544"></div>
+      <div class="ctl"><label for="borderColor">Border color</label><input type="color" id="borderColor" value="#0b0d12"></div>
+      <div class="ctl"><label for="accent">Accent color</label><input type="color" id="accent" value="#f2b544"></div>
     </div>
-    <div class="ctl"><label>Ken Burns zoom <b id="kbV">0.06</b></label>
+    <div class="ctl"><label for="kb">Ken Burns zoom <b id="kbV">0.06</b></label>
       <input type="range" id="kb" min="0" max="0.2" step="0.01" value="0.06"></div>
 
     <h2>Labels</h2>
-    <div class="check"><input type="checkbox" id="showLabels" checked> Show labels & badges</div>
+    <div class="check"><input type="checkbox" id="showLabels" checked> <label for="showLabels">Show labels &amp; badges</label></div>
     <div id="labelInputs"></div>
 
     <h2>Panels</h2>
@@ -104,7 +115,7 @@
     <div class="stage" id="stage"><img id="preview" alt="preview"></div>
     <div class="transport">
       <button class="act" id="play">▶ Play</button>
-      <input type="range" id="time" min="0" max="1" step="0.005" value="1">
+      <input type="range" id="time" aria-label="Playback position" min="0" max="1" step="0.005" value="1">
       <span class="meta" id="timeV">hero</span>
     </div>
     <div class="toolbar">
@@ -166,6 +177,7 @@ function buildLabels() {
   for (let i = 0; i < n; i++) {
     const d = document.createElement("div"); d.className = "ctl";
     const inp = document.createElement("input"); inp.type = "text"; inp.value = defs[i] || "";
+    inp.setAttribute("aria-label", "Panel " + (i + 1) + " label");
     inp.addEventListener("input", () => { state.labels[i] = inp.value; refresh(); });
     d.appendChild(inp); box.appendChild(d);
   }
@@ -175,6 +187,8 @@ function buildLabels() {
     const d = document.createElement("div"); d.className = "ctl";
     const lab = document.createElement("label"); lab.textContent = "Panel " + (i + 1) + " plate";
     const sel = document.createElement("select");
+    sel.id = "plate-" + i;
+    lab.htmlFor = sel.id;
     const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "demo default"; sel.appendChild(o0);
     meta.plates.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p; sel.appendChild(o); });
     sel.addEventListener("change", () => { state.inputs[i] = sel.value; refresh(); });

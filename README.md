@@ -169,3 +169,17 @@ Set `SPLITFRAME_ENCODER_TIMEOUT` to a positive number of seconds up to 86400
 before starting the process to change this limit. Slow storage and long
 finalization steps may need a larger allowance. This setting applies to
 the streaming writer only.
+
+### Small screens
+
+The Studio adapts its controls and preview to narrow windows. Resizing the page leaves the export dimensions unchanged.
+
+To check the layout locally, start `splitframe studio` on the loopback address.
+With Node.js, Playwright and Chromium installed, run the command below in a
+second terminal. Set `STUDIO_URL` to the local URL printed by Studio.
+The test checks the actual page at eight widths from 320 to 1280 pixels.
+Playwright is only needed for this test.
+
+```sh
+node tests/check-studio.cjs "$STUDIO_URL"
+```
