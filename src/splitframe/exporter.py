@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from splitframe._encoder import frame_pipe
 from splitframe._output import staged_output
 from splitframe.models import SplitSpec
 from splitframe.renderer import prepare_sources, render_frame
@@ -42,16 +43,11 @@ def write_mp4(spec: SplitSpec, out: Path, crf: int = 17) -> Path:
         cmd = [exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                "-r", str(spec.fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert proc.stdin is not None
-        try:
+        with frame_pipe(
+            cmd, (w, h), "RGB", spec.total_frames
+        ) as send:
             for frame in iter_frames(spec):
-                proc.stdin.write(frame.convert("RGB").tobytes())
-        finally:
-            proc.stdin.close()
-        err = proc.stderr.read() if proc.stderr else b""
-        if proc.wait() != 0:
-            raise RuntimeError(f"ffmpeg failed: {err.decode('utf-8', 'replace')[-800:]}")
+                send(frame)
         return final
 
 
@@ -59,37 +55,46 @@ def write_gif(spec: SplitSpec, out: Path, gif_fps: int | None = None, max_width:
     final = Path(out)
     with staged_output(final) as out:
         exe = _ffmpeg()
-        frames = [f.convert("RGB") for f in iter_frames(spec)]
-        src_fps = spec.fps
-        target_fps = gif_fps or min(src_fps, 15)
-        step = max(1, round(src_fps / target_fps))
-        frames = frames[::step]
-        if len(frames) == 1:
-            frames = frames * 2
-        w, h = frames[0].size
-        if max_width and w > max_width:
-            nh = round(h * max_width / w)
-            nh -= nh % 2
-            frames = [f.resize((max_width, nh), Image.Resampling.LANCZOS) for f in frames]
-            w, h = frames[0].size
-        tmp = out.with_suffix(".palette.png")
-        raw = b"".join(f.tobytes() for f in frames)
-        fps = src_fps / step
-        common = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:.4f}", "-i", "-"]
-        _run_stdin([exe, "-y", "-v", "error", *common, "-vf", "palettegen=stats_mode=diff:max_colors=256", str(tmp)], raw)
-        _run_stdin(
-            [exe, "-y", "-v", "error", *common, "-i", str(tmp), "-lavfi",
-             "paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0", str(out)],
-            raw,
-        )
-        tmp.unlink(missing_ok=True)
+        if gif_fps is not None and gif_fps <= 0:
+            raise ValueError("gif_fps must be positive")
+        if max_width is not None and max_width <= 0:
+            raise ValueError("max_width must be positive")
+
+        width, height = spec.size
+        w = min(max_width or width, width)
+        h = height if w == width else max(1, round(height * w / width))
+        total = spec.total_frames
+        target = min(spec.fps, gif_fps or 15, 100)
+        samples = min(total, max(1, round(total * target / spec.fps)))
+
+        # Store only the sampled frames in the output staging directory. Both
+        # FFmpeg passes see identical pixels, without a movie-sized byte string.
+        raw = out.parent / "samples.rgb"
+        palette = out.parent / "palette.png"
+        sources = prepare_sources(spec)
+        with raw.open("wb") as stream:
+            for index in range(samples):
+                source_index = index * total // samples
+                frame = render_frame(spec, t=source_index / spec.fps, sources=sources)
+                if frame.size != (width, height):
+                    raise ValueError(f"Unexpected frame size {frame.size}")
+                if w != width:
+                    frame = frame.resize((w, h), Image.Resampling.LANCZOS)
+                stream.write(frame.convert("RGB").tobytes())
+
+        fps = samples * spec.fps / total
+        last_delay = max(1, round(100 * total / spec.fps) - round(100 * (samples - 1) / fps))
+        common = [
+            exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{w}x{h}", "-framerate", f"{fps:.10f}", "-i", str(raw),
+        ]
+        _run([*common, "-vf", "palettegen=stats_mode=diff:max_colors=256", str(palette)])
+        _run([
+            *common, "-i", str(palette), "-lavfi",
+            "paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0",
+            "-final_delay", str(last_delay), str(out),
+        ])
         return final
-
-
-def _run_stdin(cmd: list[str], data: bytes) -> None:
-    proc = subprocess.run(cmd, input=data, capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode('utf-8', 'replace')[-800:]}")
 
 
 def export(

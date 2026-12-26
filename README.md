@@ -150,3 +150,9 @@ For split-screen PNG, GIF and video output, choose a regular file in a writable 
 Palette files stay inside a temporary directory so an existing .palette.png next to the requested GIF is left alone.
 
 Covered entry points include `write_mp4`, `write_gif`, `export`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
+
+## Interrupted exports
+
+MP4 writers check frame dimensions and counts before publishing the output. A rendering exception or keyboard interrupt stops the encoder and leaves any existing export in place. Diagnostics go to a temporary file while frames are sent, so a full error pipe cannot block the render. Only the final 2 KiB are included in encoder errors. Allow space on the temporary volume for logs.
+
+GIF export stores sampled RGB frames on disk for the palette pass. Free space needed beside the output is about `width × height × 3 × sampled frames` bytes in addition to the GIF. Set `max_width` or `gif_fps` to reduce this. Both must be positive when supplied.
