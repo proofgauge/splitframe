@@ -5,19 +5,49 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from PIL import Image
 
+from splitframe._encoder import frame_pipe
+from splitframe._output import check_destination, staged_output
 from splitframe.models import SplitSpec
 from splitframe.renderer import prepare_sources, render_frame
+from splitframe.sources import ImageSource, Source, VideoSource
+
+
+def _destination(spec: SplitSpec, output: str | Path) -> tuple[Path, tuple[Path, ...]]:
+    final = Path(output)
+    paths = []
+    for item in getattr(spec, "inputs", ()) or ():
+        if isinstance(item, ImageSource):
+            item = item.path or item.image
+        if isinstance(item, Image.Image):
+            item = getattr(item, "filename", None)
+        if isinstance(item, VideoSource):
+            paths.append(Path(item.path))
+        elif isinstance(item, (str, Path)):
+            paths.append(Path(str(item).removeprefix("plate:")).absolute())
+    inputs = tuple(paths)
+    check_destination(final, inputs)
+    return final, inputs
+
+
+@contextmanager
+def _animation_sources(spec: SplitSpec) -> Iterator[list[Source]]:
+    with ExitStack() as stack:
+        panels = prepare_sources(spec)
+        for i, src in enumerate(panels):
+            if isinstance(src, VideoSource):
+                panels[i] = stack.enter_context(closing(src.reader()))
+        yield panels
 
 
 def iter_frames(spec: SplitSpec) -> Iterator[Image.Image]:
-    sources = prepare_sources(spec)
-    total = spec.total_frames
-    for i in range(total):
-        yield render_frame(spec, t=i / float(spec.fps), sources=sources)
+    with _animation_sources(spec) as sources:
+        for i in range(spec.total_frames):
+            yield render_frame(spec, t=i / float(spec.fps), sources=sources)
 
 
 def _ffmpeg() -> str:
@@ -34,57 +64,73 @@ def _run(cmd: list[str]) -> None:
 
 
 def write_mp4(spec: SplitSpec, out: Path, crf: int = 17) -> Path:
-    exe = _ffmpeg()
-    w, h = spec.size
-    cmd = [exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-           "-r", str(spec.fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
-           "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert proc.stdin is not None
-    try:
-        for frame in iter_frames(spec):
-            proc.stdin.write(frame.convert("RGB").tobytes())
-    finally:
-        proc.stdin.close()
-    err = proc.stderr.read() if proc.stderr else b""
-    if proc.wait() != 0:
-        raise RuntimeError(f"ffmpeg failed: {err.decode('utf-8', 'replace')[-800:]}")
-    return out
+    final, inputs = _destination(spec, out)
+    with staged_output(final, inputs) as out:
+        exe = _ffmpeg()
+        w, h = spec.size
+        cmd = [exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+               "-r", str(spec.fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
+        with frame_pipe(
+            cmd, (w, h), "RGB", spec.total_frames
+        ) as send, closing(iter_frames(spec)) as frames:
+            for frame in frames:
+                send(frame)
+        return final
+
+
+def _gif_last_delay(samples: int, total: int, fps: int) -> int:
+    """Subtract the final encoded timestamp from the intended end, in centiseconds."""
+    # FFmpeg rounds positive half ticks up (e.g. 125 ms becomes 13 ticks).
+    rate = samples * fps
+    end = (200 * samples * total + rate) // (2 * rate)
+    last = (200 * (samples - 1) * total + rate) // (2 * rate)
+    return max(1, int(end - last))
 
 
 def write_gif(spec: SplitSpec, out: Path, gif_fps: int | None = None, max_width: int | None = None) -> Path:
-    exe = _ffmpeg()
-    frames = [f.convert("RGB") for f in iter_frames(spec)]
-    src_fps = spec.fps
-    target_fps = gif_fps or min(src_fps, 15)
-    step = max(1, round(src_fps / target_fps))
-    frames = frames[::step]
-    if len(frames) == 1:
-        frames = frames * 2
-    w, h = frames[0].size
-    if max_width and w > max_width:
-        nh = round(h * max_width / w)
-        nh -= nh % 2
-        frames = [f.resize((max_width, nh), Image.Resampling.LANCZOS) for f in frames]
-        w, h = frames[0].size
-    tmp = out.with_suffix(".palette.png")
-    raw = b"".join(f.tobytes() for f in frames)
-    fps = src_fps / step
-    common = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:.4f}", "-i", "-"]
-    _run_stdin([exe, "-y", "-v", "error", *common, "-vf", "palettegen=stats_mode=diff:max_colors=256", str(tmp)], raw)
-    _run_stdin(
-        [exe, "-y", "-v", "error", *common, "-i", str(tmp), "-lavfi",
-         "paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0", str(out)],
-        raw,
-    )
-    tmp.unlink(missing_ok=True)
-    return out
+    final, inputs = _destination(spec, out)
+    with staged_output(final, inputs) as out:
+        exe = _ffmpeg()
+        if gif_fps is not None and gif_fps <= 0:
+            raise ValueError("gif_fps must be positive")
+        if max_width is not None and max_width <= 0:
+            raise ValueError("max_width must be positive")
 
+        width, height = spec.size
+        w = min(max_width or width, width)
+        h = height if w == width else max(1, round(height * w / width))
+        total = spec.total_frames
+        target = min(spec.fps, gif_fps or 15, 100)
+        samples = min(total, max(1, round(total * target / spec.fps)))
 
-def _run_stdin(cmd: list[str], data: bytes) -> None:
-    proc = subprocess.run(cmd, input=data, capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode('utf-8', 'replace')[-800:]}")
+        # Store only the sampled frames in the output staging directory. Both
+        # FFmpeg passes see identical pixels, without a movie-sized byte string.
+        raw = out.parent / "samples.rgb"
+        palette = out.parent / "palette.png"
+        with _animation_sources(spec) as sources, raw.open("wb") as stream:
+            for index in range(samples):
+                source_index = index * total // samples
+                frame = render_frame(spec, t=source_index / spec.fps, sources=sources)
+                if frame.size != (width, height):
+                    raise ValueError(f"Unexpected frame size {frame.size}")
+                if w != width:
+                    frame = frame.resize((w, h), Image.Resampling.LANCZOS)
+                stream.write(frame.convert("RGB").tobytes())
+
+        fps = samples * spec.fps / total
+        last_delay = _gif_last_delay(samples, total, spec.fps)
+        common = [
+            exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{w}x{h}", "-framerate", f"{fps:.10f}", "-i", str(raw),
+        ]
+        _run([*common, "-vf", "palettegen=stats_mode=diff:max_colors=256", str(palette)])
+        _run([
+            *common, "-i", str(palette), "-lavfi",
+            "paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0",
+            "-final_delay", str(last_delay), str(out),
+        ])
+        return final
 
 
 def export(
@@ -95,16 +141,15 @@ def export(
     max_width: int | None = None,
 ) -> Path:
     """Export a composition to PNG (still), GIF or MP4 based on the output extension."""
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    ext = out.suffix.lower()
+    final, inputs = _destination(spec, output)
+    ext = final.suffix.lower()
     if ext == ".png":
-        frame = render_frame(spec, still=True) if time_s is None else render_frame(spec, t=time_s)
-        frame.save(out, optimize=True)
-    elif ext == ".gif":
-        write_gif(spec, out, gif_fps=gif_fps, max_width=max_width)
-    elif ext in {".mp4", ".mov", ".m4v"}:
-        write_mp4(spec, out)
-    else:
-        raise ValueError(f"Unsupported output format {ext!r}; use .png, .gif or .mp4")
-    return out
+        with staged_output(final, inputs) as out:
+            frame = render_frame(spec, still=True) if time_s is None else render_frame(spec, t=time_s)
+            frame.save(out, optimize=True)
+        return final
+    if ext == ".gif":
+        return write_gif(spec, final, gif_fps=gif_fps, max_width=max_width)
+    if ext in {".mp4", ".mov", ".m4v"}:
+        return write_mp4(spec, final)
+    raise ValueError(f"Unsupported output format {ext!r}; use .png, .gif or .mp4")

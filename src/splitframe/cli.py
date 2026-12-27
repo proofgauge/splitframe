@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from splitframe import __version__
+from splitframe._output import check_destination, staged_output
 from splitframe.exporter import export
 from splitframe.models import ASPECTS, EASINGS, LAYOUTS, SplitSpec
 from splitframe.plates import plate_names
@@ -114,11 +115,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "sheet":
             out = Path(args.output)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            render_proof_sheet(width=args.width).save(out, optimize=True)
+            gif = Path(args.gif) if args.gif else None
+            if gif:
+                sheet_path, gif_path = check_destination(out), check_destination(gif)
+                if sheet_path == gif_path or (
+                    sheet_path.is_file() and gif_path.is_file() and gif_path.samefile(sheet_path)
+                ):
+                    raise ValueError("Choose separate files for the sheet and GIF")
+            if out.suffix.lower() != ".png":
+                raise ValueError("Choose a .png file for the proof sheet")
+            with staged_output(out) as staged:
+                render_proof_sheet(width=args.width).save(staged, optimize=True)
+                if gif:
+                    render_demo_gif(gif)
             print(f"splitframe: wrote {out}")
-            if args.gif:
-                render_demo_gif(args.gif)
+            if gif:
                 print(f"splitframe: wrote {args.gif}")
             return 0
         if args.command == "demo":
@@ -138,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             for name in plate_names():
                 print(f"  {name}")
             return 0
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"splitframe: error: {exc}", file=sys.stderr)
         return 2
     parser.error("unknown command")

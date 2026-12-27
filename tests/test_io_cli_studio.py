@@ -25,20 +25,22 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg
 def test_export_png(tmp_path: Path):
     out = export(SplitSpec(layout="triptych", width=320), tmp_path / "a.png")
     assert out.exists()
-    assert Image.open(out).size == (320, 180)
+    with Image.open(out) as image:
+        assert image.size == (320, 180)
 
 
 def test_export_png_at_time(tmp_path: Path):
     out = export(SplitSpec(layout="triptych", width=320), tmp_path / "a.png", time_s=0.0)
-    assert Image.open(out).size == (320, 180)
+    with Image.open(out) as image:
+        assert image.size == (320, 180)
 
 
 @needs_ffmpeg
 def test_export_gif(tmp_path: Path):
     out = export(SplitSpec(layout="before-after-wipe", width=320, duration=1.0, fps=8), tmp_path / "a.gif")
-    im = Image.open(out)
-    assert im.size == (320, 180)
-    assert getattr(im, "n_frames", 1) >= 6
+    with Image.open(out) as im:
+        assert im.size == (320, 180)
+        assert getattr(im, "n_frames", 1) >= 6
 
 
 @needs_ffmpeg
@@ -116,7 +118,8 @@ def test_cli_render_png(tmp_path: Path, capsys):
     out = tmp_path / "cli.png"
     rc = main(["render", "-l", "quad-grid", "-o", str(out), "--width", "320", "--labels", "A|B|C|D"])
     assert rc == 0
-    assert Image.open(out).size == (320, 180)
+    with Image.open(out) as image:
+        assert image.size == (320, 180)
     assert "wrote" in capsys.readouterr().out
 
 
@@ -126,13 +129,15 @@ def test_cli_render_gif_portrait(tmp_path: Path):
     rc = main(["render", "-l", "before-after-wipe", "-o", str(out), "--aspect", "9:16", "--width", "180",
                "--duration", "1", "--fps", "8", "--divider-position", "0.4"])
     assert rc == 0
-    assert Image.open(out).size == (180, 320)
+    with Image.open(out) as image:
+        assert image.size == (180, 320)
 
 
 def test_cli_sheet(tmp_path: Path):
     out = tmp_path / "sheet.png"
     assert main(["sheet", "-o", str(out), "--width", "640"]) == 0
-    assert Image.open(out).size[0] == 640
+    with Image.open(out) as image:
+        assert image.size[0] == 640
 
 
 def test_cli_layouts(capsys):
@@ -182,7 +187,8 @@ def test_studio_preview_png(studio_url, tmp_path: Path):
     assert status == 200 and ctype == "image/png"
     p = tmp_path / "p.png"
     p.write_bytes(body)
-    assert Image.open(p).size == (320, 320)
+    with Image.open(p) as image:
+        assert image.size == (320, 320)
     _, _, body = _get(studio_url + "/api/preview.png?layout=triptych&t=0.2&labels=X|Y|Z&in0=city-night")
     assert body[:8] == b"\x89PNG\r\n\x1a\n"
 
@@ -193,13 +199,15 @@ def test_studio_export_gif(studio_url, tmp_path: Path):
     assert status == 200 and ctype == "image/gif"
     p = tmp_path / "s.gif"
     p.write_bytes(body)
-    assert getattr(Image.open(p), "n_frames", 1) > 5
+    with Image.open(p) as image:
+        assert getattr(image, "n_frames", 1) > 5
 
 
 def test_studio_404(studio_url):
     with pytest.raises(urllib.error.HTTPError) as ei:
         _get(studio_url + "/nope")
-    assert ei.value.code == 404
+    with ei.value as response:
+        assert response.code == 404
 
 
 def test_spec_from_query():
