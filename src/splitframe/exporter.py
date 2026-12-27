@@ -11,29 +11,27 @@ from pathlib import Path
 from PIL import Image
 
 from splitframe._encoder import frame_pipe
-from splitframe._output import staged_output
+from splitframe._output import check_destination, staged_output
 from splitframe.models import SplitSpec
 from splitframe.renderer import prepare_sources, render_frame
 from splitframe.sources import ImageSource, Source, VideoSource
 
 
-def _destination(spec: SplitSpec, output: str | Path) -> Path:
+def _destination(spec: SplitSpec, output: str | Path) -> tuple[Path, tuple[Path, ...]]:
     final = Path(output)
-    if final.is_file():
-        for item in getattr(spec, "inputs", ()) or ():
-            if isinstance(item, ImageSource):
-                item = item.path or item.image
-            if isinstance(item, Image.Image):
-                item = getattr(item, "filename", None)
-            if isinstance(item, VideoSource):
-                source = Path(item.path)
-            elif isinstance(item, (str, Path)):
-                source = Path(str(item).removeprefix("plate:"))
-            else:
-                continue
-            if source.is_file() and source.samefile(final):
-                raise ValueError(f"Choose an output different from every panel input: {source}")
-    return final
+    paths = []
+    for item in getattr(spec, "inputs", ()) or ():
+        if isinstance(item, ImageSource):
+            item = item.path or item.image
+        if isinstance(item, Image.Image):
+            item = getattr(item, "filename", None)
+        if isinstance(item, VideoSource):
+            paths.append(Path(item.path))
+        elif isinstance(item, (str, Path)):
+            paths.append(Path(str(item).removeprefix("plate:")).absolute())
+    inputs = tuple(paths)
+    check_destination(final, inputs)
+    return final, inputs
 
 
 @contextmanager
@@ -66,8 +64,8 @@ def _run(cmd: list[str]) -> None:
 
 
 def write_mp4(spec: SplitSpec, out: Path, crf: int = 17) -> Path:
-    final = _destination(spec, out)
-    with staged_output(final) as out:
+    final, inputs = _destination(spec, out)
+    with staged_output(final, inputs) as out:
         exe = _ffmpeg()
         w, h = spec.size
         cmd = [exe, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
@@ -91,8 +89,8 @@ def _gif_last_delay(samples: int, total: int, fps: int) -> int:
 
 
 def write_gif(spec: SplitSpec, out: Path, gif_fps: int | None = None, max_width: int | None = None) -> Path:
-    final = _destination(spec, out)
-    with staged_output(final) as out:
+    final, inputs = _destination(spec, out)
+    with staged_output(final, inputs) as out:
         exe = _ffmpeg()
         if gif_fps is not None and gif_fps <= 0:
             raise ValueError("gif_fps must be positive")
@@ -143,10 +141,10 @@ def export(
     max_width: int | None = None,
 ) -> Path:
     """Export a composition to PNG (still), GIF or MP4 based on the output extension."""
-    final = _destination(spec, output)
+    final, inputs = _destination(spec, output)
     ext = final.suffix.lower()
     if ext == ".png":
-        with staged_output(final) as out:
+        with staged_output(final, inputs) as out:
             frame = render_frame(spec, still=True) if time_s is None else render_frame(spec, t=time_s)
             frame.save(out, optimize=True)
         return final

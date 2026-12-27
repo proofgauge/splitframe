@@ -146,7 +146,8 @@ def test_replacing_same_photo_name_refreshes_next_render(tmp_path):
 
 @pytest.mark.parametrize("method", [export, exporter.write_mp4, exporter.write_gif])
 @pytest.mark.parametrize("alias", ["same", "hard", "parent"])
-def test_output_cannot_replace_other_panel(tmp_path, method, alias):
+@pytest.mark.parametrize("missing", [False, True])
+def test_output_cannot_replace_other_panel(tmp_path, method, alias, missing):
     file = tmp_path / "photo.png"
     Image.new("RGB", (32, 18), red).save(file)
     data = file.read_bytes()
@@ -159,9 +160,44 @@ def test_output_cannot_replace_other_panel(tmp_path, method, alias):
         directory.symlink_to(tmp_path, target_is_directory=True)
         target = directory / file.name
     spec = SplitSpec(inputs=[Image.new("RGB", (4, 4)), file], width=320)
+    out = target.parent / "new" / ".." / target.name if missing else target
     with pytest.raises(ValueError, match="panel input"):
-        method(spec, target)
+        method(spec, out)
+    assert not (tmp_path / "new").exists()
     assert target.read_bytes() == file.read_bytes() == data
+
+
+def test_cli_accepts_the_real_parent_of_a_directory_link(tmp_path):
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), blue).save(source)
+    before = source.read_bytes()
+    args = ["render", "-i", str(source), "-i", str(source), "--width", "128", "--no-labels", "-o"]
+    assert cli.main([*args, str(tmp_path / "new" / ".." / source.name)]) == 2
+    assert not (tmp_path / "new").exists()
+    folder = tmp_path / "renders" / "sub"
+    folder.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(folder, target_is_directory=True)
+    assert cli.main([*args, str(link / ".." / "new" / ".." / source.name)]) == 0
+    with Image.open(folder.parent / source.name) as result:
+        assert result.size == (128, 72)
+    assert source.read_bytes() == before
+
+
+def test_recheck_panel_alias_before_replacement(tmp_path, monkeypatch):
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), red).save(source)
+    out = tmp_path / "output.png"
+
+    def render(*args, **kwargs):
+        out.hardlink_to(source)
+        return Image.new("RGB", (4, 4), blue)
+
+    monkeypatch.setattr(exporter, "render_frame", render)
+    with pytest.raises(ValueError, match="panel input"):
+        export(SplitSpec(inputs=[load_source(source)]), out)
+    assert source.samefile(out)
+    assert not list(tmp_path.glob(".splitframe-*"))
 
 
 @ffmpeg
@@ -198,13 +234,16 @@ def test_sheet_and_gif_fail_together_during_encoding(tmp_path, monkeypatch):
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == originals
 
 
-def test_sheet_rejects_aliased_gif_before_rendering(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_sheet_rejects_aliased_gif_before_rendering(tmp_path, monkeypatch, missing):
     sheet = tmp_path / "sheet.png"
     sheet.write_bytes(b"keep")
     alias = tmp_path / "other.gif"
     alias.hardlink_to(sheet)
     monkeypatch.setattr(cli, "render_proof_sheet", lambda **kwargs: pytest.fail("render started"))
-    assert cli.main(["sheet", "-o", str(sheet), "--gif", str(alias)]) == 2
+    target = tmp_path / "new" / ".." / alias.name if missing else alias
+    assert cli.main(["sheet", "-o", str(sheet), "--gif", str(target)]) == 2
+    assert not (tmp_path / "new").exists()
     assert sheet.samefile(alias) and sheet.read_bytes() == b"keep"
 
 

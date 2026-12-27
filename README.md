@@ -206,8 +206,12 @@ decoded MP4, GIF and still image matched the earlier version on these inputs.
 
 Keep each output separate from every input, including hard links.
 This check covers paths, opened images with a filename and images returned
-by `load_source`. A Pillow edit can strip a filename. Retain original paths
-when handling edited images. GIF frame delays use whole centiseconds and
+by `load_source`. For example, `new/../photo.png` cannot replace the input
+`photo.png` even if `new` is missing. The exporter follows directory symlinks
+and checks again before replacement. A Pillow edit can strip a filename.
+Retain original paths when handling edited images.
+
+GIF frame delays use whole centiseconds and
 round a positive half tick up. Two frames at 8 fps play for 250 ms. A new
 export reopens photos even when a file was replaced under the same name.
 The demo GIF now uses temporary disk space for its RGB frames and palette,

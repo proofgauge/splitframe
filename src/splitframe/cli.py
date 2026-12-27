@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from splitframe import __version__
-from splitframe._output import staged_output
+from splitframe._output import check_destination, staged_output
 from splitframe.exporter import export
 from splitframe.models import ASPECTS, EASINGS, LAYOUTS, SplitSpec
 from splitframe.plates import plate_names
@@ -116,8 +116,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sheet":
             out = Path(args.output)
             gif = Path(args.gif) if args.gif else None
-            if gif and (gif.resolve() == out.resolve() or (out.exists() and gif.exists() and gif.samefile(out))):
-                raise ValueError("Choose separate files for the sheet and GIF")
+            if gif:
+                sheet_path, gif_path = check_destination(out), check_destination(gif)
+                if sheet_path == gif_path or (
+                    sheet_path.is_file() and gif_path.is_file() and gif_path.samefile(sheet_path)
+                ):
+                    raise ValueError("Choose separate files for the sheet and GIF")
             if out.suffix.lower() != ".png":
                 raise ValueError("Choose a .png file for the proof sheet")
             with staged_output(out) as staged:
