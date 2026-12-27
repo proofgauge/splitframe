@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from splitframe._output import staged_output
+from splitframe.exporter import _ffmpeg, _gif_last_delay, _run
 from splitframe.fonts import draw_tracked, get_font
 from splitframe.models import LAYOUT_INFO, LAYOUTS, SplitSpec
 from splitframe.renderer import prepare_sources, render_frame
@@ -105,10 +106,8 @@ def _caption_bar(frame: Image.Image, text: str) -> Image.Image:
     return img
 
 
-def render_demo_gif(output: str | Path, width: int = 640, fps: int = 10, colors: int = 128) -> Path:
-    """Render an animated showcase: before/after wipe, then multi-panel reveals."""
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
+def _demo_frames(width: int, fps: int) -> Iterator[Image.Image]:
+    """Keep just the opening shot and the two sides of a transition."""
     segments = [
         ("before-after-wipe", 4.0, "BEFORE / AFTER WIPE"),
         ("side-by-side", 2.2, "SIDE-BY-SIDE"),
@@ -117,41 +116,60 @@ def render_demo_gif(output: str | Path, width: int = 640, fps: int = 10, colors:
         ("quad-grid", 2.4, "QUAD GRID"),
         ("pip-editorial", 2.4, "PIP EDITORIAL"),
     ]
-    frames: list[Image.Image] = []
     fade = max(2, int(fps * 0.3))
-    prev_last: Image.Image | None = None
+    first = last = None
     for layout, dur, cap in segments:
         spec = SplitSpec(layout=layout, width=width, duration=dur, fps=fps, animate=True)
         srcs = prepare_sources(spec)
-        seg = []
         for i in range(round(dur * fps)):
-            f = render_frame(spec, t=i / fps, sources=srcs)
-            seg.append(_caption_bar(f, cap))
-        # hold the settled frame briefly
+            frame = _caption_bar(render_frame(spec, t=i / fps, sources=srcs), cap)
+            if first is None:
+                first = frame
+            elif i == 0:
+                for k in range(1, fade + 1):
+                    yield Image.blend(last, frame, k / (fade + 1))
+            yield frame
+            last = frame
         for _ in range(round(fps * 0.5)):
-            seg.append(seg[-1])
-        if prev_last is not None:
-            for k in range(1, fade + 1):
-                frames.append(Image.blend(prev_last, seg[0], k / (fade + 1)))
-        frames.extend(seg)
-        prev_last = seg[-1]
+            yield last
     for k in range(1, fade + 1):
-        frames.append(Image.blend(prev_last, frames[0], k / (fade + 1)))
+        yield Image.blend(last, first, k / (fade + 1))
 
-    exe = shutil.which("ffmpeg")
-    if not exe:
-        raise RuntimeError("ffmpeg is required to write the demo GIF.")
-    w, h = frames[0].size
-    raw = b"".join(f.convert("RGB").tobytes() for f in frames)
-    pal = out.with_suffix(".palette.png")
-    common = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-"]
-    for cmd in (
-        [exe, "-y", "-v", "error", *common, "-vf", f"palettegen=stats_mode=diff:max_colors={int(colors)}", str(pal)],
-        [exe, "-y", "-v", "error", *common, "-i", str(pal), "-lavfi",
-         "paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-loop", "0", str(out)],
-    ):
-        proc = subprocess.run(cmd, input=raw, capture_output=True, check=False)
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-800:])
-    pal.unlink(missing_ok=True)
-    return out
+
+def render_demo_gif(output: str | Path, width: int = 640, fps: int = 10, colors: int = 128) -> Path:
+    """Render a looping showcase without replacing a neighboring palette or a valid GIF on failure."""
+    final = Path(output)
+    if final.suffix.lower() != ".gif":
+        raise ValueError("Choose a .gif file for the demo")
+    if not isinstance(fps, int) or not 1 <= fps <= 100:
+        raise ValueError("Demo fps must be an integer between 1 and 100")
+    if not isinstance(colors, int) or not 4 <= colors <= 256:
+        raise ValueError("Demo colors must be an integer between 4 and 256")
+    exe = _ffmpeg()
+    with staged_output(final) as out:
+        raw = out.parent / "demo.rgb"
+        palette = out.parent / "palette.png"
+        size = None
+        count = 0
+        with raw.open("wb") as stream:
+            for frame in _demo_frames(width, fps):
+                if size is None:
+                    size = frame.size
+                if frame.size != size:
+                    raise ValueError("Inconsistent demo frame size")
+                stream.write(frame.convert("RGB").tobytes())
+                count += 1
+        if not size or raw.stat().st_size != size[0] * size[1] * 3 * count:
+            raise RuntimeError("Incomplete demo frames")
+        common = [
+            exe, "-nostdin", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{size[0]}x{size[1]}", "-framerate", str(fps), "-i", str(raw),
+        ]
+        _run([*common, "-vf", f"palettegen=stats_mode=diff:max_colors={colors}", str(palette)])
+        delay = _gif_last_delay(count, count, fps)
+        _run([
+            *common, "-i", str(palette), "-lavfi",
+            "paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-loop", "0",
+            "-final_delay", str(delay), str(out),
+        ])
+    return final

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -100,7 +102,7 @@ def _with_alpha(img: Image.Image, mask: Image.Image) -> Image.Image:
 # ------------------------------------------------------------------ badges
 
 
-@dataclass
+@dataclass(frozen=True)
 class BadgeStyle:
     fill: tuple[int, int, int, int]
     text: tuple[int, int, int, int]
@@ -147,10 +149,19 @@ def _timecode(seconds: float, fps: int) -> str:
 # ------------------------------------------------------------------ renderer
 
 
+class _PreparedSources(list[Source]):
+    """Share only immutable label artwork within a single prepared composition."""
+
+    def __init__(self, panels: Iterable[Source]) -> None:
+        super().__init__(panels)
+        self.badge = lru_cache(maxsize=16)(_badge)
+
+
 class _Ctx:
     def __init__(self, spec: SplitSpec, sources: list[Source]) -> None:
         self.spec = spec
         self.sources = sources
+        self.badge = sources.badge if isinstance(sources, _PreparedSources) else _badge
         self.w, self.h = spec.size
         self.unit = min(self.w, self.h)
         self.ease = get_easing(spec.easing)
@@ -192,7 +203,7 @@ def prepare_sources(spec: SplitSpec) -> list[Source]:
     plate_size = (max(1600, w), max(1000, h))
     inputs = list(spec.inputs) if spec.inputs else list(DEMO_PLATES[spec.layout])
     need = spec.panel_count
-    srcs = [load_source(x, plate_size=plate_size, fps=spec.fps) for x in inputs]
+    srcs = _PreparedSources(load_source(x, plate_size=plate_size, fps=spec.fps) for x in inputs)
     while len(srcs) < need:
         demo = DEMO_PLATES[spec.layout]
         srcs.append(load_source(demo[len(srcs) % len(demo)], plate_size=plate_size, fps=spec.fps))
@@ -237,7 +248,7 @@ def _label_chip(ctx: _Ctx, text: str, scale: float = 1.0) -> Image.Image:
         accent=ctx.accent,
         outline=(255, 255, 255, 38),
     )
-    return _badge(text, ctx.unit, style, scale)
+    return ctx.badge(text, ctx.unit, style, scale)
 
 
 def _scrim(img: Image.Image, frac: float, strength: int, top: bool) -> None:
@@ -420,7 +431,7 @@ def _era_badge(ctx: _Ctx, text: str, kind: str) -> Image.Image:
     else:
         style = BadgeStyle(fill=(12, 14, 20, 222), text=(246, 243, 236, 255), accent=ctx.accent,
                            outline=(255, 255, 255, 40))
-    return _badge(text, ctx.unit, style, 1.1 if ctx.portrait else 1.0)
+    return ctx.badge(text, ctx.unit, style, 1.1 if ctx.portrait else 1.0)
 
 
 def _diagonal(ctx: _Ctx, t: float) -> Image.Image:
@@ -653,7 +664,7 @@ def _pip(ctx: _Ctx, t: float) -> Image.Image:
         _pip_main_label(ctx, canvas, p)
         labels = ctx.labels
         lc = 1.0 if not spec.animate else ctx.ease(_seg(p, 0.46, 0.7))
-        call = _badge(labels[1], ctx.unit, BadgeStyle(fill=(*ctx.accent, 255), text=(20, 16, 8, 255)), 0.95)
+        call = ctx.badge(labels[1], ctx.unit, BadgeStyle(fill=(*ctx.accent, 255), text=(20, 16, 8, 255)), 0.95)
         cx = sx + int(ctx.unit * 0.02)
         if cx + call.width > w - m // 2:
             cx = sx + sw - call.width - int(ctx.unit * 0.02)

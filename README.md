@@ -183,3 +183,38 @@ Playwright is only needed for this test.
 ```sh
 node tests/check-studio.cjs "$STUDIO_URL"
 ```
+
+### Video panels and repeated exports
+
+A panel plays through the input at the composition frame rate and repeats
+at the end of the sampled clip. The old default repeated frame zero after
+900 frames (30 seconds at 30 fps). To deliberately repeat a shorter excerpt
+from Python, pass `VideoSource(path, fps=30, max_frames=900)` as a panel.
+The existing `max_side` argument limits the decoded **width** to 1920 pixels
+by default and preserves the aspect ratio.
+
+MP4, GIF and `iter_frames` use a sequential decoder per active panel. Close
+the iterator if you break early. A single still may decode from the start
+to the requested time, and jumping backwards restarts decoding. Keep the
+video files available throughout the render. Explicitly accessing
+`VideoSource.frames` loads the entire sampled sequence into memory.
+
+In a Linux test with two six-second 640×360 inputs at 24 fps, the Python
+process peaked at about 42 MiB while rendering 72 frames, down from 385 MiB.
+FFmpeg child processes use additional memory. All 72 RGB frames and the
+decoded MP4, GIF and still image matched the earlier version on these inputs.
+
+Keep each output separate from every input, including hard links.
+This check covers paths, opened images with a filename and images returned
+by `load_source`. A Pillow edit can strip a filename. Retain original paths
+when handling edited images. GIF frame delays use whole centiseconds and
+round a positive half tick up. Two frames at 8 fps play for 250 ms. A new
+export reopens photos even when a file was replaced under the same name.
+The demo GIF now uses temporary disk space for its RGB frames and palette,
+leaving any existing `*.palette.png` beside the destination alone. Use a
+`.png` for the proof sheet and a separate `.gif` for its optional animation.
+Both are rendered before the sheet is replaced. Final file renames are
+separate, so interruption between renames can leave a mixed pair.
+
+Run `python -m pytest tests/test_video_delivery.py` with FFmpeg on the path
+to check looping, cancellation, input collisions and GIF timing.
